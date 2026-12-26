@@ -435,6 +435,12 @@ static Signing signingFor(const Bytes &d) {
 }
 
 static void makeFolder(NSString *path);
+// Anyone may write to kWork: a name that could be guessed could be taken first, by a link to somewhere else.
+static NSString *newWorkFolder() {
+    std::string path = std::string(kWork.fileSystemRepresentation) + "/encore-patch-XXXXXX";
+    if (!mkdtemp(&path[0])) fail(@"cannot create a work folder: %s", strerror(errno));
+    return @(path.c_str());
+}
 // `stored`: the file its content was written to. The programs of a large app are 700 MB together, and iOS ends whoever keeps that in memory.
 static bool isEmbedded(NSString *rel) { return [rel hasPrefix:[kEmbedded stringByAppendingString:@"/"]]; }
 struct Change { NSString *path; Bytes data; Signing signing; NSString *stored = nil; };
@@ -722,9 +728,9 @@ struct Working {
 static void updateApp(const App &a, NSDictionary *record, const RewriteSettings &settings) {
     say(@"%@ %@: bringing it up to date", a.name, a.version);
     Working working(a, @"Updating");
-    NSString *work = [NSString stringWithFormat:@"%@/encore-patch-%d", kWork, getpid()], *folder = recordFolder(a.identifier);
+    NSString *work = newWorkFolder(), *folder = recordFolder(a.identifier);
     NSString *next = [work stringByAppendingPathComponent:@"new"], *previous = [work stringByAppendingPathComponent:@"previous"];
-    remove(work); makeFolder(next); makeFolder(previous); chmod(work.fileSystemRepresentation, 0700);
+    makeFolder(next); makeFolder(previous);
     try {
         NSString *findings = [work stringByAppendingPathComponent:@"findings.tsv"];
         if (run(@[NSBundle.mainBundle.executablePath, @"probe", a.path], findings)) fail(@"the check did not finish");
@@ -851,8 +857,7 @@ static void patchApp(const App &a, bool settle = false) {
     say(@"%@ %@", a.name, a.version);
     // Its program is original but there is a record: an earlier swap was cut off, and some files are already replaced.
     if (NSDictionary *unfinished = recordOf(a.identifier); unfinished && describes(unfinished, a)) putBack(a, unfinished);
-    NSString *work = [NSString stringWithFormat:@"%@/encore-patch-%d", kWork, getpid()], *copy = [work stringByAppendingPathComponent:a.path.lastPathComponent];
-    remove(work); makeFolder(work); chmod(work.fileSystemRepresentation, 0700);
+    NSString *work = newWorkFolder(), *copy = [work stringByAppendingPathComponent:a.path.lastPathComponent];
     Working working(a, a.decrypted ? @"Patching" : @"Decrypting");
     // A new file each time, so that the control app can tell it from the one it was reading.
     NSString *log = [kState stringByAppendingPathComponent:@"decrypting.log"]; unlink(log.fileSystemRepresentation);
@@ -1326,7 +1331,7 @@ static bool automaticPass() {
         sUpdated = 0;
     }
     // Forget the files of apps that are gone.
-    NSMutableSet *present = [NSMutableSet set]; for (auto &a : apps) [present addObject:a.identifier];
+    NSMutableSet *present = [NSMutableSet set]; for (auto &a : installedApps()) [present addObject:a.identifier];
     if (present.count) for (NSString *identifier in [NSFileManager.defaultManager contentsOfDirectoryAtPath:statePath(@"apps") error:nil])
         if (![present containsObject:identifier]) remove(recordFolder(identifier));
     return again;
