@@ -1,9 +1,13 @@
 name: Build patched deb
 on: workflow_dispatch
+permissions:
+  contents: read
+  pages: write
+  id-token: write
 
 jobs:
   build:
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
       - run: brew install dpkg ldid
@@ -12,7 +16,7 @@ jobs:
       - name: Build
         run: |
           python3 - <<'PY'
-          import hashlib, pathlib, re, subprocess as sp, sys, urllib.request
+          import hashlib, os, pathlib, re, subprocess as sp, sys, urllib.request
           sys.path.insert(0, 'scripts')
           from apple_platform import target_platform
 
@@ -60,13 +64,48 @@ jobs:
 
           # New version number and checksums
           control = pathlib.Path('pkg/DEBIAN/control')
-          control.write_text(control.read_text().replace('Version: ' + version, 'Version: %s+fix1' % version))
+          control.write_text(control.read_text().replace('Version: ' + version, 'Version: %s+fix%s' % (version, os.environ['GITHUB_RUN_NUMBER'])))
           sums = ''.join('%s  %s\n' % (hashlib.md5(p.read_bytes()).hexdigest(), p.relative_to('pkg'))
                          for p in sorted(pathlib.Path('pkg').rglob('*')) if p.is_file() and 'DEBIAN' not in p.parts)
           pathlib.Path('pkg/DEBIAN/md5sums').write_text(sums)
-          run('dpkg-deb', '--root-owner-group', '-Zxz', '-b', 'pkg', 'encore-lite_%s+fix1_iphoneos-arm64.deb' % version)
+          run('dpkg-deb', '--root-owner-group', '-Zxz', '-b', 'pkg', 'encore-lite_%s+fix%s_iphoneos-arm64.deb' % (version, os.environ['GITHUB_RUN_NUMBER']))
           PY
       - uses: actions/upload-artifact@v4
         with:
           name: encore-lite-deb
           path: encore-lite_*.deb
+      - name: Make the Sileo source
+        run: |
+          python3 - <<'PY'
+          import glob, gzip, hashlib, pathlib, shutil, subprocess as sp
+          site = pathlib.Path('site'); (site / 'debs').mkdir(parents=True)
+          deb = pathlib.Path(glob.glob('encore-lite_*.deb')[0])
+          shutil.copy(deb, site / 'debs' / deb.name)
+          data = deb.read_bytes()
+          control = sp.check_output(['dpkg-deb', '-f', str(deb)], text=True).rstrip('\n')
+          packages = ('%s\nFilename: debs/%s\nSize: %d\nMD5sum: %s\nSHA256: %s\n' % (
+              control, deb.name, len(data), hashlib.md5(data).hexdigest(), hashlib.sha256(data).hexdigest())).encode()
+          files = {'Packages': packages, 'Packages.gz': gzip.compress(packages, mtime=0)}
+          # Sileo wants the phone's architecture named here
+          release = ('Origin: Encore Lite fork\nLabel: Encore Lite fork\nSuite: stable\nCodename: ios\n'
+                     'Architectures: iphoneos-arm64\nComponents: main\nDescription: Patched Encore Lite\n')
+          for title, kind in (('MD5Sum', 'md5'), ('SHA256', 'sha256')):
+              release += title + ':\n' + ''.join(' %s %d %s\n' % (hashlib.new(kind, d).hexdigest(), len(d), n) for n, d in files.items())
+          for name, d in files.items():
+              (site / name).write_bytes(d)
+          (site / 'Release').write_text(release)
+          (site / 'index.html').write_text('<p>Sileo source: add this address. <a href="https://github.com/creedx888/Encore-Lite">Source code</a></p>')
+          PY
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@v4
