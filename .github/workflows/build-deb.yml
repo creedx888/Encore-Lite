@@ -1,0 +1,72 @@
+name: Build patched deb
+on: workflow_dispatch
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: brew install dpkg ldid
+      - name: Check that the fixes are here
+        run: grep -q newWorkFolder tweak/patcher/main.mm
+      - name: Build
+        run: |
+          python3 - <<'PY'
+          import hashlib, pathlib, re, subprocess as sp, sys, urllib.request
+          sys.path.insert(0, 'scripts')
+          from apple_platform import target_platform
+
+          def run(*a): sp.run([str(x) for x in a], check=True)
+          def get(url):
+              req = urllib.request.Request(url, headers={'User-Agent': 'Sileo'})
+              return urllib.request.urlopen(req, timeout=60).read()
+
+          # The official rootless package of the same version as this source
+          version = re.search(r'^Version: (\S+)', open('tweak/package/control').read(), re.M)[1]
+          repo = 'https://repo.px86.dev'
+          for entry in get(repo + '/Packages').decode().split('\n\n'):
+              f = dict(l.split(': ', 1) for l in entry.splitlines() if ': ' in l and l[0] != ' ')
+              if (f.get('Package'), f.get('Version'), f.get('Architecture')) == ('dev.px86.encore-lite', version, 'iphoneos-arm64'):
+                  break
+          else:
+              sys.exit('repo.px86.dev has no rootless %s package' % version)
+          deb = get(repo + '/' + f['Filename'])
+          assert hashlib.sha256(deb).hexdigest() == f['SHA256'], 'download is damaged'
+          pathlib.Path('official.deb').write_bytes(deb)
+          run('dpkg-deb', '-R', 'official.deb', 'pkg')
+
+          # Compile the two fixed programs the way tweak/build.py does
+          sdk = sp.check_output(['xcrun', '--show-sdk-path'], text=True).strip()
+          def build(out, sources, archs, compiler, *flags, sign=''):
+              parts = []
+              for arch in archs:
+                  part = pathlib.Path('%s.%s' % (out.name, arch))
+                  run(compiler, '-target', arch + '-apple-ios16.0-macabi', '-isysroot', sdk,
+                      '-mcpu=' + {'arm64': 'apple-a9', 'arm64e': 'apple-a12'}[arch], '-fobjc-arc', '-O2',
+                      *sources, '-framework', 'Foundation', *flags, '-o', part)
+                  target_platform(part, device=True)
+                  run('strip', '-x', part)
+                  parts.append(part)
+              run('lipo', '-create', *parts, '-output', out)
+              run('ldid', '-S' + sign, out)
+
+          jb = pathlib.Path('pkg/var/jb')
+          build(jb / 'usr/bin/encore-patch',
+                ['tweak/patcher/' + n for n in ('metallib.cpp', 'fixups.cpp', 'rewrite.cpp', 'exports.cpp', 'main.mm')],
+                ['arm64'], 'clang++', '-std=c++17', '-DENCORE_JAILBREAK=1', sign='tweak/patcher/entitlements.plist')
+          launch = 'Library/MobileSubstrate/DynamicLibraries/EncoreLaunch.dylib'
+          build(jb / launch, ['tweak/launch/EncoreLaunch.m'], ['arm64', 'arm64e'], 'clang',
+                '-dynamiclib', '-install_name', '/var/jb/' + launch)
+
+          # New version number and checksums
+          control = pathlib.Path('pkg/DEBIAN/control')
+          control.write_text(control.read_text().replace('Version: ' + version, 'Version: %s+fix1' % version))
+          sums = ''.join('%s  %s\n' % (hashlib.md5(p.read_bytes()).hexdigest(), p.relative_to('pkg'))
+                         for p in sorted(pathlib.Path('pkg').rglob('*')) if p.is_file() and 'DEBIAN' not in p.parts)
+          pathlib.Path('pkg/DEBIAN/md5sums').write_text(sums)
+          run('dpkg-deb', '--root-owner-group', '-Zxz', '-b', 'pkg', 'encore-lite_%s+fix1_iphoneos-arm64.deb' % version)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: encore-lite-deb
+          path: encore-lite_*.deb
