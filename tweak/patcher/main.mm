@@ -1379,6 +1379,11 @@ static int restoreAll() {
 
 static int lockState() {                    // one run at a time
     makeFolder(kState); chmod(kState.fileSystemRepresentation, 0755);   // the control app (mobile) reads records; originals stay 0700
+    // Dopamine keeps /var/root and its Library closed to others, so the control app cannot reach kState: let it pass, not list.
+    if (ENCORE_JAILBREAK == ENCORE_ROOTLESS) for (const char *folder : {"/var/root", "/var/root/Library"}) {
+        struct stat st;
+        if (!stat(folder, &st) && chmod(folder, (st.st_mode & 07777) | S_IXOTH)) say(@"cannot open the way through %s: %s", folder, strerror(errno));
+    }
     int fd = open([kState stringByAppendingPathComponent:@"lock"].fileSystemRepresentation, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
     if (fd < 0 || flock(fd, LOCK_EX)) fail(@"cannot lock %@ (run as root)", kState);
     return fd;
