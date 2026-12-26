@@ -77,9 +77,8 @@ extern int proc_pidpath(int pid, void *buffer, uint32_t size);
 
 // An adapted app that found no hook library, because tweak injection is off for it (shims/mobile/HookNotice.c). Some work all the same:
 // speak up only if it is gone within seconds.
-static void watchWithoutHooks(int pid, int looks) {
-    static NSString *path;
-    if (looks == 40) {
+static void watchWithoutHooks(int pid, int looks, NSString *path) {
+    if (!path) {
         char buffer[4096] = {0};
         path = pid > 1 && proc_pidpath(pid, buffer, sizeof buffer) > 0 ? @(buffer) : nil;
         if (![path containsString:@"/containers/Bundle/Application/"]) return;
@@ -92,7 +91,7 @@ static void watchWithoutHooks(int pid, int looks) {
         explain([NSString stringWithFormat:@"“%@” Needs Tweak Injection", name],
                 @"Encore Lite has to repair parts of iOS 16 while this app runs, and tweak injection is turned off for it. "
                  "Turn it on for this app in your jailbreak’s settings (on RootHide: the app list), then open it again.", nil);
-    } else if (looks > 0) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 4), dispatch_get_main_queue(), ^{ watchWithoutHooks(pid, looks - 1); });
+    } else if (looks > 0) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 4), dispatch_get_main_queue(), ^{ watchWithoutHooks(pid, looks - 1, path); });
 }
 
 __attribute__((constructor)) static void start(void) {
@@ -101,7 +100,7 @@ __attribute__((constructor)) static void start(void) {
         static int notices;
         notify_register_dispatch("dev.px86.encore-lite.no-hooks", &notices, dispatch_get_main_queue(), ^(int token) {
             uint64_t pid = 0;
-            if (!notify_get_state(token, &pid) && pid && pid < INT_MAX) @autoreleasepool { watchWithoutHooks((int)pid, 40); }
+            if (!notify_get_state(token, &pid) && pid && pid < INT_MAX) @autoreleasepool { watchWithoutHooks((int)pid, 40, nil); }
         });
         {   // Icons: the home screen, the dock, the App Library.
             const char *name = "activateApplication:fromIcon:location:activationSettings:actions:"; SEL s = sel_registerName(name);

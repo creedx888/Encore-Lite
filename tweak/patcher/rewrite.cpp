@@ -62,6 +62,7 @@ bool setPassedOn(Bytes &d, const Import &e, uint32_t ordinal) {
 }
 void setOrdinal(Bytes &d, const Import &e, uint32_t ordinal) {
     if (e.format == 4) { setPassedOn(d, e, ordinal); return; }
+    if (e.format != 3 && ordinal > 0xF0) fail("too many libraries for this import table");     // above are dyld's special values
     if (e.format == 3) store<uint64_t>(d, e.entryOffset, (load<uint64_t>(d, e.entryOffset) & ~0xFFFFULL) | (ordinal & 0xFFFF));
     else store<uint32_t>(d, e.entryOffset, (load<uint32_t>(d, e.entryOffset) & ~0xFFu) | (ordinal & 0xFF));
 }
